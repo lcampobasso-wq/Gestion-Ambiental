@@ -3022,12 +3022,17 @@ cargarPermisos();
 /* ══════════════ NOTAS RECIBIDAS (conectado a Supabase) ══════════════ */
 const GA_TABLA_NOTAS = `${GA_SUPABASE_URL}/rest/v1/notas_recibidas`;
 let notas = [];
+let _adjCacheNotasResp = []; // adjuntos de tipo 'notas_respuesta' para mostrar en la tabla
 
 async function cargarNotas() {
   try {
-    const resp = await fetch(`${GA_TABLA_NOTAS}?select=*&order=recepcion.desc`, { headers: gaHeaders() });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    notas = await resp.json();
+    const [respNotas, respAdj] = await Promise.all([
+      fetch(`${GA_TABLA_NOTAS}?select=*&order=recepcion.desc`, { headers: gaHeaders() }),
+      fetch(`${GA_TABLA_ADJUNTOS}?select=*&tabla=eq.notas_respuesta`, { headers: gaHeaders() }),
+    ]);
+    if (!respNotas.ok) throw new Error('HTTP ' + respNotas.status);
+    notas = await respNotas.json();
+    if (respAdj.ok) _adjCacheNotasResp = await respAdj.json();
     renderNotas();
   } catch (err) {
     const tbody = document.getElementById('tbody-notas');
@@ -3332,6 +3337,21 @@ function renderNotas() {
   tbody.innerHTML = filtrados.map(n => {
     const items = planesAccion.filter(p => p.nota_id === n.id);
     const cumplidos = items.filter(p => p.estado === 'Cumplido').length;
+    const adjResp = _adjCacheNotasResp.filter(a => a.registro_id === n.id);
+    const tieneRespuesta = n.respuesta_fecha || adjResp.length > 0;
+    const adjLinks = adjResp.map(a =>
+      `<a href="${a.url}" target="_blank" style="display:inline-flex;align-items:center;gap:4px;color:#2b6cb0;font-size:11.5px;text-decoration:none;" title="${a.nombre}">📎 ${a.nombre.length > 28 ? a.nombre.slice(0,25)+'…' : a.nombre}</a>`
+    ).join('<span style="color:#cbd5e0;margin:0 4px;">|</span>');
+    const filaRespuesta = tieneRespuesta ? `
+    <tr style="background:#f0fff4;border-top:none;">
+      <td colspan="8" style="padding:4px 14px 8px 14px;">
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <span style="color:#276749;font-size:11.5px;font-weight:600;">↳ Respuesta:</span>
+          ${n.respuesta_fecha ? `<span style="font-size:11.5px;color:#276749;">📅 ${formatFecha(n.respuesta_fecha)}</span>` : ''}
+          ${adjLinks || '<span style="font-size:11.5px;color:#9ae6b4;">Sin archivos adjuntos aún</span>'}
+        </div>
+      </td>
+    </tr>` : '';
     return `
     <tr class="ps-nota-row" style="cursor:pointer;" onclick="abrirDetalleNota('${n.id}')">
       <td><span class="ps-td-1line" title="${n.numero}"><strong>${n.numero}</strong></span></td>
@@ -3345,7 +3365,7 @@ function renderNotas() {
         <button class="ps-btn" style="padding:5px 10px;font-size:11.5px;" onclick="event.stopPropagation(); verItemsNota('${n.id}')">Ver ítems</button>
         <button class="ps-btn" style="padding:4px 8px;font-size:11px;" onclick="event.stopPropagation(); eliminarNota('${n.id}')" title="Eliminar">🗑️</button>
       </td>
-    </tr>`;
+    </tr>${filaRespuesta}`;
   }).join('');
 
   tbody.closest('.ps-table-wrap').style.display = filtrados.length ? '' : 'none';
@@ -5824,9 +5844,12 @@ async function subirAdjuntoNotaDesdeArchivo(archivo, tabla, notaId, containerId)
         if (respFecha.ok) {
           const [actualizada] = await respFecha.json();
           Object.assign(nota, actualizada);
-          if (typeof renderNotas === 'function') renderNotas();
         }
       }
+      // Refrescar caché de adjuntos de respuesta y re-renderizar tabla
+      const adjRespCache = await fetch(`${GA_TABLA_ADJUNTOS}?select=*&tabla=eq.notas_respuesta`, { headers: gaHeaders() });
+      if (adjRespCache.ok) _adjCacheNotasResp = await adjRespCache.json();
+      if (typeof renderNotas === 'function') renderNotas();
     }
   } catch (err) {
     alert('No se pudo subir el archivo: ' + err.message);
