@@ -6,6 +6,7 @@
 <title>Gestión Ambiental — PETROSAR SA</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
 :root {
@@ -3121,32 +3122,79 @@ async function manejarArchivoNota(inputEl) {
   const archivo = inputEl.files[0];
   if (!archivo) return;
 
-  if (archivo.type !== 'application/pdf') {
-    mostrarEstadoAutoNota('Es una imagen — no se puede extraer texto automáticamente. Cargá los datos a mano.', null);
-    return;
-  }
+  mostrarEstadoAutoNota('Leyendo el archivo...', null);
 
-  mostrarEstadoAutoNota('Leyendo el PDF...', null);
+  // Intentar extraer texto según tipo
+  let texto = '';
+
+  const esPDF = archivo.type === 'application/pdf' || archivo.name.toLowerCase().endsWith('.pdf');
+  const esImagen = archivo.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|bmp|tiff?)$/i.test(archivo.name);
+
   try {
-    if (typeof pdfjsLib !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    if (esPDF) {
+      if (typeof pdfjsLib !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      }
+      texto = await extraerTextoPDF(archivo);
     }
-    const texto = await extraerTextoPDF(archivo);
+
+    // Si el texto es muy corto (escaneo o imagen) → hacer OCR
     if (!texto || texto.length < 15) {
-      mostrarEstadoAutoNota('El PDF no tiene texto legible (parece un escaneo/foto). Pegá el texto manualmente abajo.', 'error');
+      mostrarEstadoAutoNota('No se encontró texto digital. Aplicando OCR (puede tardar unos segundos)...', null);
+
+      let imagenParaOCR;
+
+      if (esPDF) {
+        // Renderizar primera página del PDF como canvas
+        const arrayBuffer = await archivo.arrayBuffer();
+        if (typeof pdfjsLib !== 'undefined') {
+          const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+          const page = await pdf.getPage(1);
+          const scale = 2.5;
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+          imagenParaOCR = canvas;
+        }
+      } else if (esImagen) {
+        imagenParaOCR = archivo;
+      }
+
+      if (!imagenParaOCR) {
+        mostrarEstadoAutoNota('No se pudo leer el archivo. Pegá el texto manualmente abajo.', 'error');
+        return;
+      }
+
+      const worker = await Tesseract.createWorker('spa', 1, {
+        logger: m => {
+          if (m.status === 'recognizing text') {
+            mostrarEstadoAutoNota(`OCR en progreso: ${Math.round((m.progress || 0) * 100)}%...`, null);
+          }
+        }
+      });
+      const result = await worker.recognize(imagenParaOCR);
+      await worker.terminate();
+      texto = result.data.text;
+    }
+
+    if (!texto || texto.length < 15) {
+      mostrarEstadoAutoNota('No se pudo extraer texto. Pegá el texto manualmente abajo.', 'error');
       return;
     }
+
     intentarAutocompletarCabeceraNota(texto);
     const items = separarTextoEnItems(texto);
     if (items.length) {
       _notaItemsTemp.push(...items);
       renderItemsTempNota();
-      mostrarEstadoAutoNota(`Se completaron los datos y se detectaron ${items.length} ítems automáticamente. Revisalos antes de guardar.`, 'ok');
+      mostrarEstadoAutoNota(`Listo. Se detectaron ${items.length} ítem(s). Revisalos antes de guardar.`, 'ok');
     } else {
-      mostrarEstadoAutoNota('Se leyó el PDF pero no se detectó una lista numerada. Revisá los campos y agregá los ítems manualmente.', 'error');
+      mostrarEstadoAutoNota('Se leyó el archivo pero no se detectó una lista numerada. Revisá los campos y agregá ítems manualmente.', 'error');
     }
   } catch (err) {
-    mostrarEstadoAutoNota('No se pudo leer el PDF automáticamente. Cargá los datos manualmente.', 'error');
+    mostrarEstadoAutoNota('Error al leer el archivo: ' + err.message + '. Cargá los datos manualmente.', 'error');
   }
 }
 
