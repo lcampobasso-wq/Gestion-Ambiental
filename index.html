@@ -1310,7 +1310,7 @@ textarea.ps-input { min-width: 100%; resize: vertical; min-height: 60px; }
       <div id="adj-modal-lista"></div>
       <label class="ps-file-btn" style="margin-bottom:0;align-self:flex-start;">
         + Agregar archivo <span style="font-weight:400;color:var(--ps-muted);">(o arrastralo acá)</span>
-        <input type="file" id="adj-modal-file" onchange="agregarAdjuntoModal(this)">
+        <input type="file" id="adj-modal-file" accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.doc,.docx,.xls,.xlsx,.txt,.zip" onchange="agregarAdjuntoModal(this)">
       </label>
     </div>
     <div class="ps-modal-footer">
@@ -2126,13 +2126,15 @@ function gaHeaders(extra) {
 
 // Sube un archivo al bucket propio y devuelve su URL pública
 async function subirArchivoGA(archivo, carpeta) {
-  // Reemplaza cualquier caracter que no sea letra/número/guión/punto (espacios, acentos, ñ, paréntesis, etc.)
-  // — evitaba errores 400 con nombres de archivo "raros".
   const nombreLimpio = archivo.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.\-]/g, '_');
   const path = `${carpeta}/${Date.now()}_${nombreLimpio}`;
+  // Detectar Content-Type por extensión si el browser no lo informa (común en PDFs escaneados/imágenes)
+  const extMap = { pdf:'application/pdf', jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp', gif:'image/gif', doc:'application/msword', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xls:'application/vnd.ms-excel', xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', txt:'text/plain', zip:'application/zip' };
+  const _ext = nombreLimpio.split('.').pop().toLowerCase();
+  const contentType = archivo.type || extMap[_ext] || 'application/octet-stream';
   const resp = await fetch(`${GA_SUPABASE_URL}/storage/v1/object/${GA_STORAGE_BUCKET}/${path}`, {
     method: 'POST',
-    headers: gaHeaders({ 'Content-Type': archivo.type || 'application/octet-stream' }),
+    headers: gaHeaders({ 'Content-Type': contentType }),
     body: archivo,
   });
   if (!resp.ok) {
